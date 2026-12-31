@@ -70,7 +70,7 @@ index b009d46..6bac982 100644
  }
  
 diff --git a/common/common.h b/common/common.h
-index aa45494..c41a9f0 100644
+index aa45494..bff979a 100644
 --- a/common/common.h
 +++ b/common/common.h
 @@ -176,6 +176,7 @@ enum common_params_sampling_config : uint64_t {
@@ -89,8 +89,33 @@ index aa45494..c41a9f0 100644
  
      float p_split = 0.1f; // speculative decoding split probability
      float p_min   = 0.0f; // minimum speculative decoding probability (greedy)
+@@ -417,7 +419,8 @@ struct common_params_speculative {
+ 
+     uint32_t need_n_rs_seq() const {
+         bool needs_rs_seq = std::any_of(types.begin(), types.end(), [&](auto t) {
+-            return t == COMMON_SPECULATIVE_TYPE_DRAFT_MTP     ||
++            return t == COMMON_SPECULATIVE_TYPE_LOOP_DRAFT    ||
++                   t == COMMON_SPECULATIVE_TYPE_DRAFT_MTP     ||
+                    t == COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3  ||
+                    t == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH  ||
+                    t == COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK  ||
+@@ -425,7 +428,13 @@ struct common_params_speculative {
+                    t == COMMON_SPECULATIVE_TYPE_DRAFT_LILICORR;
+         });
+ 
+-        return needs_rs_seq ? draft.n_max : 0u;
++        const bool loop_draft = std::any_of(types.begin(), types.end(), [](auto t) {
++            return t == COMMON_SPECULATIVE_TYPE_LOOP_DRAFT;
++        });
++        if (!needs_rs_seq) {
++            return 0u;
++        }
++        return (uint32_t) draft.n_max + (loop_draft ? 2u : 0u);
+     }
+ };
+ 
 diff --git a/common/speculative.cpp b/common/speculative.cpp
-index db54aef..68c928f 100644
+index db54aef..d8dceb5 100644
 --- a/common/speculative.cpp
 +++ b/common/speculative.cpp
 @@ -72,6 +72,7 @@ static void spec_retune(
@@ -165,7 +190,7 @@ index db54aef..68c928f 100644
  
      auto mparams = common_model_params_to_llama(params);
      auto cparams = common_context_params_to_llama(params);
-@@ -3246,13 +3263,50 @@ common_speculative_init_result::common_speculative_init_result(
+@@ -3246,12 +3263,52 @@ common_speculative_init_result::common_speculative_init_result(
      if (spec_mtp) {
          cparams.ctx_type = LLAMA_CONTEXT_TYPE_MTP;
      }
@@ -212,12 +237,13 @@ index db54aef..68c928f 100644
  
      // note: for small models maybe we can set this to the maximum possible draft from all speculative types
      //       the extra memory for small models is likely negligible?
--    cparams.n_rs_seq  = 0;
-+    cparams.n_rs_seq  = spec_loop ? llama_n_rs_seq(ctx_tgt) : 0;
++    // The draft context uses the regular (non-replay) graph; only the target
++    // needs Dory2 rollback checkpoints. The draft state is restored via a
++    // recurrent-only snapshot + attention KV trimming.
+     cparams.n_rs_seq  = 0;
      cparams.ctx_other = ctx_tgt;
  
-     std::string model_path;
-@@ -3274,6 +3328,18 @@ common_speculative_init_result::common_speculative_init_result(
+@@ -3274,6 +3331,18 @@ common_speculative_init_result::common_speculative_init_result(
              return;
          }
  
@@ -236,7 +262,7 @@ index db54aef..68c928f 100644
          pimpl->context.reset(ctx_dft);
      } else if (spec_mtp) {
          model_path = params.model.path;
-@@ -3338,7 +3404,7 @@ common_speculative * common_speculative_init(common_params_speculative & params,
+@@ -3338,7 +3407,7 @@ common_speculative * common_speculative_init(common_params_speculative & params,
          };
  
          // when adding a new type - update here the logic above
@@ -245,7 +271,7 @@ index db54aef..68c928f 100644
  
          // this list here defines the priority of the speculators
          // the one with highest priority are listed first
-@@ -3349,6 +3415,7 @@ common_speculative * common_speculative_init(common_params_speculative & params,
+@@ -3349,6 +3418,7 @@ common_speculative * common_speculative_init(common_params_speculative & params,
          add_config_if_enabled(COMMON_SPECULATIVE_TYPE_NGRAM_CACHE);
  
          add_config_if_enabled(COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE);
@@ -253,7 +279,7 @@ index db54aef..68c928f 100644
          add_config_if_enabled(COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3,   params.draft.ctx_dft != nullptr);
          add_config_if_enabled(COMMON_SPECULATIVE_TYPE_DRAFT_MTP,      params.draft.ctx_dft != nullptr);
          add_config_if_enabled(COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH,   params.draft.ctx_dft != nullptr);
-@@ -3367,6 +3434,10 @@ common_speculative * common_speculative_init(common_params_speculative & params,
+@@ -3367,6 +3437,10 @@ common_speculative * common_speculative_init(common_params_speculative & params,
                  impls.push_back(std::make_unique<common_speculative_impl_draft_simple>(config.params, n_seq));
                  break;
              }

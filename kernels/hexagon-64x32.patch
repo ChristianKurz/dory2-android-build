@@ -1,5 +1,5 @@
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index f60010e3b4b28cd2b99e550cb3fd6f9f9fd18407..8c578a0c89da7779737e8a5694888a27912456fe 100644
+index f60010e..8c578a0 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
 @@ -1041,10 +1041,10 @@ ggml_backend_buffer_t ggml_backend_dev_buffer_from_host_ptr(ggml_backend_dev_t d
@@ -16,7 +16,7 @@ index f60010e3b4b28cd2b99e550cb3fd6f9f9fd18407..8c578a0c89da7779737e8a5694888a27
          }
      }
 diff --git a/ggml/src/ggml-hexagon/ggml-hexagon.cpp b/ggml/src/ggml-hexagon/ggml-hexagon.cpp
-index ddbd35a9eaf31100a9b6a63a779ca64bbb14302d..46f2b201dc8b9c9da4d45ed3268c4bb075a71a8b 100644
+index ddbd35a..46f2b20 100644
 --- a/ggml/src/ggml-hexagon/ggml-hexagon.cpp
 +++ b/ggml/src/ggml-hexagon/ggml-hexagon.cpp
 @@ -2299,7 +2299,7 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
@@ -29,7 +29,7 @@ index ddbd35a9eaf31100a9b6a63a779ca64bbb14302d..46f2b201dc8b9c9da4d45ed3268c4bb0
  
          std::vector<char> session_uri(htp_uri.size() + 256);
 diff --git a/ggml/src/ggml-hexagon/htp-fusion.cpp b/ggml/src/ggml-hexagon/htp-fusion.cpp
-index 3ec84acfcd1546247b97ed14a7838a52036bc6c6..7f573818052fd419abcc90a153fa290c038e25b1 100644
+index 3ec84ac..7f57381 100644
 --- a/ggml/src/ggml-hexagon/htp-fusion.cpp
 +++ b/ggml/src/ggml-hexagon/htp-fusion.cpp
 @@ -629,6 +629,7 @@ static bool fuse_gdn_cpy(const ggml_hexagon_session * sess, htp_opnode & prev, c
@@ -49,10 +49,10 @@ index 3ec84acfcd1546247b97ed14a7838a52036bc6c6..7f573818052fd419abcc90a153fa290c
          const ggml_tensor * s = nodes[c].inputs[5];
  
 diff --git a/ggml/src/ggml-hexagon/htp-kparams.cpp b/ggml/src/ggml-hexagon/htp-kparams.cpp
-index 85c3595206f3a2d0d852dacf3798a428dfd26337..73c4f91d29d2e7492f0780364b99dfcc64824ee2 100644
+index 85c3595..ac300ab 100644
 --- a/ggml/src/ggml-hexagon/htp-kparams.cpp
 +++ b/ggml/src/ggml-hexagon/htp-kparams.cpp
-@@ -572,7 +572,18 @@ static bool htp_kparams_solve_gated_delta_net(
+@@ -572,7 +572,17 @@ static bool htp_kparams_solve_gated_delta_net(
      if (S_v <= 0 || S_v > 128 || H <= 0 || n_tokens <= 0 || n_seqs <= 0) {
          return false;
      }
@@ -60,8 +60,7 @@ index 85c3595206f3a2d0d852dacf3798a428dfd26337..73c4f91d29d2e7492f0780364b99dfcc
 +    const int64_t S_k = q->ne[0];
 +    const bool rect = S_k != S_v;
 +    // Dory uses scalar gates, plain contiguous state and one final snapshot.
-+    if (rect && (S_k != 64 || S_v != 32 || K != 1 || dst_cache || ids || replay ||
-+                 op->src[6] || op->src[7] || op->src[8] || op->src[9] ||
++    if (rect && (S_k != 64 || S_v != 32 || K != 1 || dst_cache || ids ||
 +                 g->ne[0] != 1 || !ggml_are_same_shape(g, beta) ||
 +                 g->ne[1] != H || g->ne[2] != n_tokens || g->ne[3] != n_seqs ||
 +                 q->ne[1] != H || k->ne[1] != H || q->ne[3] != n_seqs || k->ne[3] != n_seqs ||
@@ -72,7 +71,7 @@ index 85c3595206f3a2d0d852dacf3798a428dfd26337..73c4f91d29d2e7492f0780364b99dfcc
          q->ne[2] != n_tokens || k->ne[2] != n_tokens || q->ne[3] <= 0 || k->ne[3] <= 0 ||
          (n_seqs % q->ne[3]) != 0 || (n_seqs % k->ne[3]) != 0) {
          return false;
-@@ -588,10 +599,10 @@ static bool htp_kparams_solve_gated_delta_net(
+@@ -588,10 +598,10 @@ static bool htp_kparams_solve_gated_delta_net(
              (state->nb[1] % sizeof(float)) != 0 || !ggml_is_matrix(state)) {
              return false;
          }
@@ -85,7 +84,7 @@ index 85c3595206f3a2d0d852dacf3798a428dfd26337..73c4f91d29d2e7492f0780364b99dfcc
          !ggml_is_matrix(dst)) {
          return false;
      }
-@@ -636,7 +647,7 @@ static bool htp_kparams_solve_gated_delta_net(
+@@ -636,7 +646,7 @@ static bool htp_kparams_solve_gated_delta_net(
          kparams->n_heads_batch = (uint16_t) n_heads_batch;
          kparams->vtcm_size     = (uint32_t) hmx_layout.total_bytes;
      } else {
@@ -94,7 +93,7 @@ index 85c3595206f3a2d0d852dacf3798a428dfd26337..73c4f91d29d2e7492f0780364b99dfcc
          if (hvx_layout.total_bytes > vtcm_size) {
              return false;
          }
-@@ -654,8 +665,8 @@ static bool htp_kparams_solve_gated_delta_net(
+@@ -654,8 +664,8 @@ static bool htp_kparams_solve_gated_delta_net(
      kparams->total_rows          = total_rows;
      kparams->kda                 = (g->ne[0] == S_v) ? 1 : 0;
      kparams->state_seq_stride    = (uint32_t) ((ids ? state->nb[1] : state->nb[3]) / sizeof(float));
@@ -106,7 +105,7 @@ index 85c3595206f3a2d0d852dacf3798a428dfd26337..73c4f91d29d2e7492f0780364b99dfcc
      if (H > 0)        kparams->div_H   = init_fastdiv_values((uint32_t) H);
      if (q->ne[1] > 0) kparams->div_q1  = init_fastdiv_values((uint32_t) q->ne[1]);
 diff --git a/ggml/src/ggml-hexagon/htp-opnode.cpp b/ggml/src/ggml-hexagon/htp-opnode.cpp
-index 7ef3830169b484e5301e664abcc042f5f8c7e4ae..8359e0006a245967e5ef97ba5c77870133cde939 100644
+index 7ef3830..8359e00 100644
 --- a/ggml/src/ggml-hexagon/htp-opnode.cpp
 +++ b/ggml/src/ggml-hexagon/htp-opnode.cpp
 @@ -234,7 +234,7 @@ static std::string format_kernel_params(const htp_opnode & node) {
@@ -119,10 +118,112 @@ index 7ef3830169b484e5301e664abcc042f5f8c7e4ae..8359e0006a245967e5ef97ba5c778701
                   (unsigned int) kparams->n_hvx, (unsigned int) kparams->vtcm_size);
      } else if (node.opcode == HTP_OP_DSV4_HC_PRE) {
 diff --git a/ggml/src/ggml-hexagon/htp/gated-delta-net-ops.c b/ggml/src/ggml-hexagon/htp/gated-delta-net-ops.c
-index 159a12a7eb5a435a55420779275b241a42e10b0d..972fc020e7f6f28c3961dd80e466d569a5957bc9 100644
+index 159a12a..3474134 100644
 --- a/ggml/src/ggml-hexagon/htp/gated-delta-net-ops.c
 +++ b/ggml/src/ggml-hexagon/htp/gated-delta-net-ops.c
-@@ -1534,6 +1534,41 @@ static void gdn_replay_f32(
+@@ -1476,6 +1476,45 @@ static __attribute__((noinline)) void gdn_replay_step_f32(
+     }
+ }
+ 
++// Rectangular (64x32) replay: update only the state (no query output).
++static __attribute__((noinline)) void gdn_replay_step_64x32(
++    float * restrict s_work,
++    const float * restrict k_t,
++    const float * restrict v_t,
++    const float * restrict g_t,
++    const float * restrict beta_t,
++    HVX_Vector * restrict vtcm_scratch
++) {
++    const uint32_t S_k = 64;
++    const uint32_t S_v = 32;
++
++    HVX_Vector * restrict vk = vtcm_scratch + 0;
++    float * restrict v_buf   = (float *) (vtcm_scratch + 8);
++
++    gdn_load_vec_f32(vk, k_t, S_k);
++    gdn_load_vec_f32((HVX_Vector *) v_buf, v_t, S_v);
++
++    const HVX_Vector vgate = gdn_vec_exp_f32(hvx_vec_repl_f32(hvx_vmemu(g_t)));
++    const HVX_Vector vbeta = hvx_vec_repl_f32(hvx_vmemu(beta_t));
++
++    for (uint32_t j = 0; j < S_v; j += 8) {
++        float * row0 = s_work + (j + 0) * S_k;
++        float * row1 = s_work + (j + 1) * S_k;
++        float * row2 = s_work + (j + 2) * S_k;
++        float * row3 = s_work + (j + 3) * S_k;
++        float * row4 = s_work + (j + 4) * S_k;
++        float * row5 = s_work + (j + 5) * S_k;
++        float * row6 = s_work + (j + 6) * S_k;
++        float * row7 = s_work + (j + 7) * S_k;
++
++        HVX_Vector vsums = gdn_mul_scalar_dot8_f32(row0, row1, row2, row3, row4, row5, row6, row7, vgate, vk, S_k);
++        HVX_Vector vv_t   = hvx_vmemu(v_buf + j);
++        HVX_Vector vdelta = hvx_vec_mul_f32_f32(hvx_vec_sub_f32_f32(vv_t, vsums), vbeta);
++
++        gdn_add_scaled8_f32(row0, row1, row2, row3, row4, row5, row6, row7, vk, vdelta, S_k);
++    }
++}
++
+ static void gdn_replay_f32(
+     const struct htp_ops_context * octx,
+     dma_queue * dma_q,
+@@ -1492,13 +1531,15 @@ static void gdn_replay_f32(
+     uint32_t n_steps,
+     uint32_t n_pend,
+     bool kda,
++    uint32_t S_k,
+     uint32_t S_v
+ ) {
+     const struct htp_tensor * pend_k  = octx->src[6];
+     const struct htp_tensor * pend_v  = octx->src[7];
+     const struct htp_tensor * pend_gb = octx->src[8];
+ 
+-    const uint32_t vec_bytes = S_v * sizeof(float);
++    const uint32_t k_bytes = S_k * sizeof(float);
++    const uint32_t v_bytes = S_v * sizeof(float);
+     const uint32_t g_elems   = kda ? S_v : 1;
+     const uint32_t g_bytes   = g_elems * sizeof(float);
+ 
+@@ -1514,8 +1555,8 @@ static void gdn_replay_f32(
+         const dma_addr_t pg_dma = pgb_base + (size_t) t_base * pend_gb->nb[2];
+         const dma_addr_t pb_dma = pgb_base + (size_t) (n_pend + t_base) * pend_gb->nb[2];
+ 
+-        dma_queue_push(dma_q, dma_make_data(k_buf, pk_dma), vec_bytes, pend_k->nb[2], vec_bytes, tile_tokens);
+-        dma_queue_push(dma_q, dma_make_data(v_buf, pv_dma), vec_bytes, pend_v->nb[2], vec_bytes, tile_tokens);
++        dma_queue_push(dma_q, dma_make_data(k_buf, pk_dma), k_bytes, pend_k->nb[2], k_bytes, tile_tokens);
++        dma_queue_push(dma_q, dma_make_data(v_buf, pv_dma), v_bytes, pend_v->nb[2], v_bytes, tile_tokens);
+         dma_queue_push(dma_q, dma_make_data(g_buf, pg_dma), g_bytes, pend_gb->nb[2], g_bytes, tile_tokens);
+         dma_queue_push(dma_q, dma_make_data(b_buf, pb_dma), sizeof(float), pend_gb->nb[2], sizeof(float), tile_tokens);
+         for (int d = 0; d < 4; ++d) {
+@@ -1523,17 +1564,62 @@ static void gdn_replay_f32(
+         }
+ 
+         for (uint32_t t_local = 0; t_local < tile_tokens; ++t_local) {
+-            gdn_replay_step_f32(
+-                s_work,
+-                k_buf + (size_t) t_local * S_v,
+-                v_buf + (size_t) t_local * S_v,
+-                g_buf + (size_t) t_local * g_elems,
+-                b_buf + t_local,
+-                vtcm_scratch, kda, S_v);
++            if (S_k != S_v) {
++                gdn_replay_step_64x32(
++                    s_work,
++                    k_buf + (size_t) t_local * S_k,
++                    v_buf + (size_t) t_local * S_v,
++                    g_buf + (size_t) t_local * g_elems,
++                    b_buf + t_local,
++                    vtcm_scratch);
++            } else {
++                gdn_replay_step_f32(
++                    s_work,
++                    k_buf + (size_t) t_local * S_v,
++                    v_buf + (size_t) t_local * S_v,
++                    g_buf + (size_t) t_local * g_elems,
++                    b_buf + t_local,
++                    vtcm_scratch, kda, S_v);
++            }
+         }
      }
  }
  
@@ -164,7 +265,7 @@ index 159a12a7eb5a435a55420779275b241a42e10b0d..972fc020e7f6f28c3961dd80e466d569
  static void gated_delta_net_f32_pp_thread(const htp_thread_t * th, unsigned int nth, unsigned int ith, void * data) {
      struct htp_gdn_context * gctx = (struct htp_gdn_context *) data;
      struct htp_ops_context * octx = gctx->octx;
-@@ -1547,6 +1582,7 @@ static void gated_delta_net_f32_pp_thread(const htp_thread_t * th, unsigned int
+@@ -1547,6 +1633,7 @@ static void gated_delta_net_f32_pp_thread(const htp_thread_t * th, unsigned int
      const struct htp_tensor * state = octx->src[5];
      const struct htp_tensor * dst   = octx->dst;
  
@@ -172,7 +273,7 @@ index 159a12a7eb5a435a55420779275b241a42e10b0d..972fc020e7f6f28c3961dd80e466d569
      const uint32_t S_v      = kparams->S_v;
      const uint32_t H        = kparams->H;
      const uint32_t n_tokens = kparams->n_tokens;
-@@ -1561,8 +1597,8 @@ static void gated_delta_net_f32_pp_thread(const htp_thread_t * th, unsigned int
+@@ -1561,8 +1648,8 @@ static void gated_delta_net_f32_pp_thread(const htp_thread_t * th, unsigned int
      const struct htp_tensor * dst_cache = octx->dsts[1];
      const float scale = kparams->scale;
  
@@ -183,7 +284,7 @@ index 159a12a7eb5a435a55420779275b241a42e10b0d..972fc020e7f6f28c3961dd80e466d569
      const uint32_t v_row_bytes    = S_v * ((v->type == HTP_TYPE_F16) ? sizeof(__fp16) : sizeof(float));
      const uint32_t g_row_bytes    = (kparams->kda ? S_v : 1) * sizeof(float);
      const uint32_t out_row_bytes  = S_v * ((dst->type == HTP_TYPE_F16) ? sizeof(__fp16) : sizeof(float));
-@@ -1616,12 +1652,12 @@ static void gated_delta_net_f32_pp_thread(const htp_thread_t * th, unsigned int
+@@ -1616,12 +1703,12 @@ static void gated_delta_net_f32_pp_thread(const htp_thread_t * th, unsigned int
          const uint32_t ik3 = fastdiv(iv3, fd_rk3);
          const uint32_t is3 = gdn_read_seq_idx(gctx->ids_data, gctx->ids_type, iv3);
  
@@ -200,7 +301,13 @@ index 159a12a7eb5a435a55420779275b241a42e10b0d..972fc020e7f6f28c3961dd80e466d569
          dma_queue_pop(dma_q);
  
          if (replay) {
-@@ -1638,8 +1674,8 @@ static void gated_delta_net_f32_pp_thread(const htp_thread_t * th, unsigned int
+@@ -1633,13 +1720,13 @@ static void gated_delta_net_f32_pp_thread(const htp_thread_t * th, unsigned int
+                                (float *) k_spad[0], (float *) v_spad[0], (float *) g_spad[0], beta_spad[0],
+                                vtcm_scratch, HTP_GDN_TOKEN_TILE,
+                                ik1, iv1, iv3, n_steps, gctx->n_pend,
+-                               kparams->kda != 0, S_v);
++                               kparams->kda != 0, S_k, S_v);
+                 htp_trace_event_stop(tr, HTP_TRACE_EVT_HVX_COMP, (uint16_t) ir);
              }
              if (keep) {
                  dma_queue_push(dma_q, dma_make_data(s_out, s_work_curr),
@@ -211,7 +318,7 @@ index 159a12a7eb5a435a55420779275b241a42e10b0d..972fc020e7f6f28c3961dd80e466d569
                  dma_queue_pop(dma_q);
              }
          }
-@@ -1694,10 +1730,10 @@ static void gated_delta_net_f32_pp_thread(const htp_thread_t * th, unsigned int
+@@ -1694,10 +1781,10 @@ static void gated_delta_net_f32_pp_thread(const htp_thread_t * th, unsigned int
                      const int32_t target_slot = (int32_t) n_tokens - 1 - (int32_t) t;
                      if (target_slot > 0 && target_slot < (int32_t) K) {
                          const dma_addr_t snap_dma = state_out_dma_base +
@@ -225,7 +332,7 @@ index 159a12a7eb5a435a55420779275b241a42e10b0d..972fc020e7f6f28c3961dd80e466d569
                          dma_queue_pop(dma_q);
                      }
                  }
-@@ -1722,8 +1758,8 @@ static void gated_delta_net_f32_pp_thread(const htp_thread_t * th, unsigned int
+@@ -1722,8 +1809,8 @@ static void gated_delta_net_f32_pp_thread(const htp_thread_t * th, unsigned int
  
          if (!keep) {
              dma_queue_push(dma_q, dma_make_data(s_out, s_work_curr),
@@ -236,7 +343,7 @@ index 159a12a7eb5a435a55420779275b241a42e10b0d..972fc020e7f6f28c3961dd80e466d569
              dma_queue_pop(dma_q);
          }
      }
-@@ -3458,7 +3494,16 @@ int op_gated_delta_net(struct htp_ops_context * octx) {
+@@ -3458,7 +3545,16 @@ int op_gated_delta_net(struct htp_ops_context * octx) {
      gctx.store_out = (dst->type == HTP_TYPE_F16) ? gdn_store_vec_f16 : gdn_store_vec_f32;
      gctx.step_fn   = kparams->kda ? gdn_step_kda_f32 : gdn_step_scalar_f32;
  
@@ -244,7 +351,7 @@ index 159a12a7eb5a435a55420779275b241a42e10b0d..972fc020e7f6f28c3961dd80e466d569
 +    const uint32_t S_k = octx->src[0]->ne[0];
 +    if (S_k != S_v) {
 +        if (S_k != 64 || S_v != 32 || kparams->K != 1 || kparams->kda ||
-+            ids || replay || dst_cache || octx->src[1]->ne[0] != 64) {
++            ids || dst_cache || octx->src[1]->ne[0] != 64) {
 +            return HTP_STATUS_NO_SUPPORT;
 +        }
 +        gctx.step_fn = gdn_step_64x32;
@@ -254,7 +361,7 @@ index 159a12a7eb5a435a55420779275b241a42e10b0d..972fc020e7f6f28c3961dd80e466d569
      gctx.vtcm_base = VTCM_LAYOUT_PTR(uint8_t, octx->ctx->vtcm_base, gctx.layout.off_state);
  
      if (gctx.layout.total_bytes > octx->ctx->vtcm_size) {
-@@ -3496,7 +3541,7 @@ int op_gated_delta_net(struct htp_ops_context * octx) {
+@@ -3496,7 +3592,7 @@ int op_gated_delta_net(struct htp_ops_context * octx) {
          }
      }
  
