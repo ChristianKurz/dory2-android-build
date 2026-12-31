@@ -20,7 +20,7 @@ index 7b9db42..537cec7 100644
          {"--spec-draft-n-ubatch"}, "N",
          string_format("physical maximum batch size of the draft context, use a smaller value to spare VRAM (default: %d - same as --n-ubatch)", params.speculative.draft.n_ubatch),
 diff --git a/common/common.cpp b/common/common.cpp
-index b009d46..680b02c 100644
+index b009d46..6bac982 100644
 --- a/common/common.cpp
 +++ b/common/common.cpp
 @@ -1247,6 +1247,8 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
@@ -36,10 +36,11 @@ index b009d46..680b02c 100644
      if (spec_mtp) {
          cparams_dft.ctx_type = LLAMA_CONTEXT_TYPE_MTP;
      }
+-    cparams_dft.n_rs_seq = 0;
 +    if (spec_loop) {
 +        cparams_dft.n_loops = params.speculative.draft.draft_loops;
 +    }
-     cparams_dft.n_rs_seq = 0;
++    cparams_dft.n_rs_seq = spec_loop ? params.speculative.need_n_rs_seq() : 0;
  
      const common_fit_extra_model extra = {
          /*.paths_model  =*/ params_dft.model.get_paths(),
@@ -59,8 +60,17 @@ index b009d46..680b02c 100644
          params.verbosity >= LOG_LEVEL_DEBUG ? GGML_LOG_LEVEL_DEBUG : GGML_LOG_LEVEL_ERROR);
  }
  
+@@ -1636,7 +1641,7 @@ done:
+ static void common_context_seq_rm(llama_context * ctx, llama_seq_id seq_id, llama_pos p0, llama_pos p1) {
+     auto * mem = llama_get_memory(ctx);
+     if (!llama_memory_seq_rm(mem, seq_id, p0, p1)) {
+-        GGML_ABORT("%s", string_format("failed to remove sequence %d with p0=%d, p1=%d\n", seq_id, p0, p1).c_str());
++        GGML_ABORT("%s", string_format("failed to remove sequence %d with p0=%d, p1=%d (n_rs_seq=%u pos_min=%d pos_max=%d)\n", seq_id, p0, p1, llama_n_rs_seq(ctx), llama_memory_seq_pos_min(mem, seq_id), llama_memory_seq_pos_max(mem, seq_id)).c_str());
+     }
+ }
+ 
 diff --git a/common/common.h b/common/common.h
-index aa45494..c41a9f0 100644
+index aa45494..bff979a 100644
 --- a/common/common.h
 +++ b/common/common.h
 @@ -176,6 +176,7 @@ enum common_params_sampling_config : uint64_t {
@@ -79,8 +89,33 @@ index aa45494..c41a9f0 100644
  
      float p_split = 0.1f; // speculative decoding split probability
      float p_min   = 0.0f; // minimum speculative decoding probability (greedy)
+@@ -417,7 +419,8 @@ struct common_params_speculative {
+ 
+     uint32_t need_n_rs_seq() const {
+         bool needs_rs_seq = std::any_of(types.begin(), types.end(), [&](auto t) {
+-            return t == COMMON_SPECULATIVE_TYPE_DRAFT_MTP     ||
++            return t == COMMON_SPECULATIVE_TYPE_LOOP_DRAFT    ||
++                   t == COMMON_SPECULATIVE_TYPE_DRAFT_MTP     ||
+                    t == COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3  ||
+                    t == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH  ||
+                    t == COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK  ||
+@@ -425,7 +428,13 @@ struct common_params_speculative {
+                    t == COMMON_SPECULATIVE_TYPE_DRAFT_LILICORR;
+         });
+ 
+-        return needs_rs_seq ? draft.n_max : 0u;
++        const bool loop_draft = std::any_of(types.begin(), types.end(), [](auto t) {
++            return t == COMMON_SPECULATIVE_TYPE_LOOP_DRAFT;
++        });
++        if (!needs_rs_seq) {
++            return 0u;
++        }
++        return (uint32_t) draft.n_max + (loop_draft ? 2u : 0u);
+     }
+ };
+ 
 diff --git a/common/speculative.cpp b/common/speculative.cpp
-index db54aef..8146956 100644
+index db54aef..597ba3f 100644
 --- a/common/speculative.cpp
 +++ b/common/speculative.cpp
 @@ -72,6 +72,7 @@ static void spec_retune(
@@ -138,7 +173,7 @@ index db54aef..8146956 100644
  
      auto mparams = common_model_params_to_llama(params);
      auto cparams = common_context_params_to_llama(params);
-@@ -3246,6 +3253,43 @@ common_speculative_init_result::common_speculative_init_result(
+@@ -3246,13 +3253,50 @@ common_speculative_init_result::common_speculative_init_result(
      if (spec_mtp) {
          cparams.ctx_type = LLAMA_CONTEXT_TYPE_MTP;
      }
@@ -182,6 +217,14 @@ index db54aef..8146956 100644
  
      // the draft context holds as many tokens per sequence as the target context
      cparams.n_ctx = llama_n_ctx(ctx_tgt);
+ 
+     // note: for small models maybe we can set this to the maximum possible draft from all speculative types
+     //       the extra memory for small models is likely negligible?
+-    cparams.n_rs_seq  = 0;
++    cparams.n_rs_seq  = spec_loop ? llama_n_rs_seq(ctx_tgt) : 0;
+     cparams.ctx_other = ctx_tgt;
+ 
+     std::string model_path;
 @@ -3274,6 +3318,18 @@ common_speculative_init_result::common_speculative_init_result(
              return;
          }
@@ -241,8 +284,20 @@ index 9cc17a8..2efebf9 100644
          uint32_t n_outputs_max;         // max outputs in a ubatch (0 = n_batch)
          uint32_t n_outputs_max_per_seq; // max outputs per sequence (0 = n_outputs_max)
          int32_t  n_threads;             // number of threads to use for generation
+diff --git a/src/llama-arch.cpp b/src/llama-arch.cpp
+index a4fbd65..3d9fea0 100644
+--- a/src/llama-arch.cpp
++++ b/src/llama-arch.cpp
+@@ -1589,6 +1589,7 @@ bool llm_arch_supports_rs_rollback(const llm_arch & arch) {
+         case LLM_ARCH_GLM5_NEXT:
+         case LLM_ARCH_NEMOTRON_H:
+         case LLM_ARCH_NEMOTRON_H_MOE:
++        case LLM_ARCH_DORY2:
+         case LLM_ARCH_LFM2:
+         case LLM_ARCH_LFM2MOE:
+         case LLM_ARCH_LFM3:
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 19af2ed..b92bc60 100644
+index 19af2ed..69e491a 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -184,6 +184,7 @@ llama_context::llama_context(
@@ -253,6 +308,15 @@ index 19af2ed..b92bc60 100644
      if (cparams.n_rs_seq > 0 && (!llm_arch_supports_rs_rollback(model.arch) || !hparams.causal_attn)) {
          LLAMA_LOG_DEBUG("%s: n_rs_seq=%u requested but model does not support recurrent partial rollback; clamping to 0\n",
                          __func__, cparams.n_rs_seq);
+@@ -196,7 +197,7 @@ llama_context::llama_context(
+             model.arch == LLM_ARCH_CLOVER_MOE ||
+             // KDA
+             model.arch == LLM_ARCH_KIMI_K3 || model.arch == LLM_ARCH_KIMI_K31 || model.arch == LLM_ARCH_GLM5_NEXT ||
+-            model.arch == LLM_ARCH_BAILINGMOE3 || model.arch == LLM_ARCH_RAON1_MINI);
++            model.arch == LLM_ARCH_BAILINGMOE3 || model.arch == LLM_ARCH_RAON1_MINI || model.arch == LLM_ARCH_DORY2);
+ 
+     cparams.n_threads               = params.n_threads;
+     cparams.n_threads_batch         = params.n_threads_batch;
 @@ -4383,6 +4384,7 @@ llama_context_params llama_context_default_params() {
          /*.n_ubatch                    =*/ 512,
          /*.n_seq_max                   =*/ 1,
@@ -273,15 +337,75 @@ index c71582a..07d47f6 100644
      bool     rs_replay;       // roll back by replaying kept tokens instead of keeping n_rs_seq snapshots
      uint32_t n_outputs_max;   // max outputs supported by the context
      uint32_t n_outputs_max_per_seq;
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 948a02c..57d840d 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -559,7 +559,7 @@ void llm_graph_input_rs::set_input_rep(const llama_memory_recurrent_context * mc
+         const int64_t n_rep = mctx->get_rs_rep(s);
+         GGML_ASSERT(n_rep <= n_pend);
+ 
+-        reps[s] = n_rep;
++        reps[s] = (int32_t) (n_rep * rep_scale);
+ 
+         // the conv history is [window | pending]: the window after the kept tokens
+         for (int64_t c = 0; c < n_conv; ++c) {
+diff --git a/src/llama-graph.h b/src/llama-graph.h
+index a9e1550..36b44a2 100644
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -326,6 +326,7 @@ public:
+ 
+     // rs_replay: the ubatch first replays the kept pending tokens of the last ubatch (none is a no-op)
+     bool          has_rep  = false;
++    int32_t       rep_scale = 1;      // Dory2: pending GDP rows per token (Householder count)
+     int64_t       n_conv   = 0;       // conv window columns, the widest conv of the model
+     int64_t       n_pend   = 0;       // pending slots per seq
+     ggml_tensor * rep_n    = nullptr; // I32 [n_seqs], kept pending tokens
+diff --git a/src/llama-memory-recurrent.cpp b/src/llama-memory-recurrent.cpp
+index 0af0557..b420f47 100644
+--- a/src/llama-memory-recurrent.cpp
++++ b/src/llama-memory-recurrent.cpp
+@@ -29,6 +29,7 @@ llama_memory_recurrent::llama_memory_recurrent(
+                      bool   rs_replay,
+     const layer_filter_cb & filter) : hparams(model.hparams), n_seq_max(n_seq_max), ctxs_bufs(no_alloc) {
+     const int32_t n_layer = hparams.n_layer();
++    const bool is_dory2 = model.arch == LLM_ARCH_DORY2;
+ 
+     head = 0;
+     size = mem_size;
+@@ -122,12 +123,15 @@ llama_memory_recurrent::llama_memory_recurrent(
+             // k [S_k, H_k, n_pend], v [S_v, H_v, n_pend], gb [g0, H_v, 2*n_pend]: separate rows, so that a split by heads
+             // is one axis of each (-sm tensor). The gate is a scalar per head (g0 = 1), or per key dim for KDA (g0 = S_v)
+             const bool    kda  = hparams.n_embd_head_kda != 0;
+-            const int64_t n_k  = kda ? (int64_t) hparams.n_embd_head_kda*hparams.n_head() : (int64_t) hparams.ssm_d_state*hparams.ssm_n_group;
++            const int64_t m    = is_dory2 ? std::max<int64_t>(1, hparams.ssm_n_householder) : 1;
++            const int64_t n_pend_eff = n_pend * m;
++            const int64_t n_k  = is_dory2 ? (int64_t) hparams.ssm_d_state*hparams.ssm_dt_rank :
++                                 kda ? (int64_t) hparams.n_embd_head_kda*hparams.n_head() : (int64_t) hparams.ssm_d_state*hparams.ssm_n_group;
+             const int64_t n_v  = kda ? n_k : (int64_t) hparams.ssm_d_inner;
+             const int64_t n_gb = kda ? n_k : (int64_t) hparams.ssm_dt_rank;
+-            ggml_tensor * spk  = ggml_new_tensor_2d(ctx, type_s, n_k*n_pend, mem_size);
+-            ggml_tensor * spv  = ggml_new_tensor_2d(ctx, type_s, n_v*n_pend, mem_size);
+-            ggml_tensor * spgb = ggml_new_tensor_2d(ctx, type_s, n_gb*2*n_pend, mem_size);
++            ggml_tensor * spk  = ggml_new_tensor_2d(ctx, type_s, n_k*n_pend_eff, mem_size);
++            ggml_tensor * spv  = ggml_new_tensor_2d(ctx, type_s, n_v*n_pend_eff, mem_size);
++            ggml_tensor * spgb = ggml_new_tensor_2d(ctx, type_s, n_gb*2*n_pend_eff, mem_size);
+             ggml_format_name(spk,  "cache_spk_l%d",  i);
+             ggml_format_name(spv,  "cache_spv_l%d",  i);
+             ggml_format_name(spgb, "cache_spgb_l%d", i);
 diff --git a/src/models/dory2.cpp b/src/models/dory2.cpp
-index 5c2dac5..a77f4e3 100644
+index 5c2dac5..1c25362 100644
 --- a/src/models/dory2.cpp
 +++ b/src/models/dory2.cpp
-@@ -181,10 +181,14 @@ llama_model_dory2::graph::graph(const llama_model_dory2 & model, const llm_graph
+@@ -181,10 +181,17 @@ llama_model_dory2::graph::graph(const llama_model_dory2 & model, const llm_graph
      auto * cur = build_inp_embd(model.tok_embd);
      auto * out_ids = build_inp_out_ids();
      auto * inp = build_inp_mem_hybrid();
 -    const float budget = float(std::min(model.n_loops, model.max_loops))/model.max_loops;
++    if (inp->get_recr()) {
++        inp->get_recr()->rep_scale = (int32_t) std::max<uint32_t>(1, hparams.ssm_n_householder);
++    }
 +    const uint32_t n_loops = cparams.n_loops ? cparams.n_loops : model.n_loops;
 +    if (n_loops == 0 || n_loops > model.n_loops) {
 +        throw std::runtime_error("invalid Dory 2.0 loop count for context");
@@ -295,7 +419,7 @@ index 5c2dac5..a77f4e3 100644
      }
      auto * alpha = ggml_softplus(ctx0, model.state_alpha);
      int il = 0;
-@@ -193,7 +197,7 @@ llama_model_dory2::graph::graph(const llama_model_dory2 & model, const llm_graph
+@@ -193,7 +200,7 @@ llama_model_dory2::graph::graph(const llama_model_dory2 & model, const llm_graph
      }
      auto * input_h = cur;
      auto * state = cur;
@@ -304,7 +428,7 @@ index 5c2dac5..a77f4e3 100644
          auto * c = conditions[k];
          auto * loop_input = ggml_add(ctx0, state, input_h);
          cur = loop_input;
-@@ -214,6 +218,8 @@ llama_model_dory2::graph::graph(const llama_model_dory2 & model, const llm_graph
+@@ -214,6 +221,8 @@ llama_model_dory2::graph::graph(const llama_model_dory2 & model, const llm_graph
          state = ggml_add(ctx0, state, ggml_mul(ctx0, ggml_sub(ctx0, new_state, state), gate));
      }
      cur = state;
@@ -313,8 +437,82 @@ index 5c2dac5..a77f4e3 100644
      for (uint32_t i = 0; i < model.n_output; ++i) {
          cur = build_layer(inp, cur, conditions.back(), il++);
      }
+@@ -285,7 +294,9 @@ ggml_tensor * llama_model_dory2::graph::build_gdp(llm_graph_input_rs * inp, ggml
+     mixed = ggml_reshape_3d(ctx0, mixed, cd, nt, ns);
+     auto * conv_all = inp->mctx->get_r_l(il);
+     auto * state_all = inp->mctx->get_s_l(il);
+-    auto * conv = build_conv_state(inp, conv_all, mixed, hparams.ssm_d_conv, cd, il);
++    auto * conv = cparams.rs_replay
++        ? build_conv_state_replay(inp, conv_all, mixed, hparams.ssm_d_conv - 1, cd, il)
++        : build_conv_state       (inp, conv_all, mixed, hparams.ssm_d_conv,     cd, il);
+     conv = ggml_silu(ctx0, ggml_ssm_conv(ctx0, conv, l.ssm_conv1d));
+ 
+     const auto section = [&](int64_t dim, int64_t count, int64_t offset) {
+@@ -312,13 +323,58 @@ ggml_tensor * llama_model_dory2::graph::build_gdp(llm_graph_input_rs * inp, ggml
+     g = ggml_reshape_4d(ctx0, ggml_pad(ctx0, g, 0, m - 1, 0, 0), 1, hv, m*nt, ns);
+     auto * b = ggml_reshape_4d(ctx0, ggml_sigmoid(ctx0, build_lora_mm(l.ssm_beta, cur)), 1, hv, m*nt, ns);
+     auto * state = ggml_reshape_4d(ctx0, build_rs(inp, state_all, hparams.n_embd_s(), ns), sk, sv, hv, ns);
+-    auto result = build_delta_net(q, k, v, g, b, state);
+-    auto * out = result.first;
+-    state = result.second;
++    ggml_tensor * out = nullptr;
++    ggml_tensor * new_state = nullptr;
++    if (!cparams.rs_replay) {
++        auto result = build_delta_net(q, k, v, g, b, state);
++        out = result.first;
++        new_state = result.second;
++    } else {
++        const int64_t n_pend       = (int64_t) cparams.n_rs_seq + 1;
++        const int64_t n_pend_steps = m * n_pend;
++        auto * spk  = inp->mctx->get_spk_l (il);
++        auto * spv  = inp->mctx->get_spv_l (il);
++        auto * spgb = inp->mctx->get_spgb_l(il);
++        GGML_ASSERT(spk && spv && spgb);
++        auto * ck  = ggml_reshape_4d(ctx0, spk,  sk, hv, n_pend_steps,     spk->ne[1]);
++        auto * cv  = ggml_reshape_4d(ctx0, spv,  sv, hv, n_pend_steps,     spv->ne[1]);
++        auto * cgb = ggml_reshape_4d(ctx0, spgb,  1, hv, 2*n_pend_steps,   spgb->ne[1]);
++        const auto gather = [&](ggml_tensor * rows, ggml_tensor * c) {
++            return ggml_reshape_4d(ctx0, build_rs(inp, rows, rows->ne[0], ns, nullptr, true),
++                    c->ne[0], c->ne[1], c->ne[2], ns);
++        };
++        auto * pk  = gather(spk,  ck);
++        auto * pv  = gather(spv,  cv);
++        auto * pgb = gather(spgb, cgb);
++        const bool keep = nt >= 2 && nt <= n_pend;
++        auto * result = ggml_gated_delta_net_ext(ctx0, q, k, v, g, b, state, pk, pv, pgb, inp->rep_n, keep);
++        out = ggml_view_4d(ctx0, result, sv, hv, m*nt, ns,
++                ggml_row_size(result->type, sv),
++                ggml_row_size(result->type, sv*hv),
++                ggml_row_size(result->type, sv*hv*m*nt), 0);
++        new_state = ggml_view_4d(ctx0, result, sk, sv, hv, ns,
++                ggml_row_size(result->type, sk),
++                ggml_row_size(result->type, sk*sv),
++                ggml_row_size(result->type, sk*sv*hv),
++                ggml_row_size(result->type, sv*hv*m*nt*ns));
++        const int64_t kv_head = inp->mctx->get_head();
++        const auto store = [&](ggml_tensor * x, ggml_tensor * c, int64_t t0) {
++            const int64_t n_st = std::min<int64_t>(x->ne[2], c->ne[2] - t0);
++            ggml_tensor * x_st = ggml_view_4d(ctx0, x, x->ne[0], x->ne[1], n_st, ns,
++                    x->nb[1], x->nb[2], x->nb[3], 0);
++            ggml_tensor * dstp = ggml_view_4d(ctx0, c, x->ne[0], x->ne[1], n_st, ns,
++                    c->nb[1], c->nb[2], c->nb[3], kv_head*c->nb[3] + t0*c->nb[2]);
++            ggml_build_forward_expand(gf, ggml_cpy(ctx0, x_st, dstp));
++        };
++        store(k, ck, 0);
++        store(v, cv, 0);
++        store(g, cgb, 0);
++        store(b, cgb, n_pend_steps);
++    }
+     out = ggml_view_4d(ctx0, out, sv, hv, nt, ns, out->nb[1], m*out->nb[2], out->nb[3], (m - 1)*out->nb[2]);
+     const size_t offset = inp->mctx->get_head()*hparams.n_embd_s()*ggml_element_size(state_all);
+     auto * dst = ggml_view_2d(ctx0, state_all, hparams.n_embd_s(), ns, state_all->nb[1], offset);
+-    ggml_build_forward_expand(gf, ggml_cpy(ctx0, state, dst));
++    ggml_build_forward_expand(gf, ggml_cpy(ctx0, new_state, dst));
+     out = ggml_cont_2d(ctx0, out, vd, n_tokens);
+     out = ggml_mul(ctx0, out, ggml_silu(ctx0, z));
+     out = ggml_reshape_3d(ctx0, out, vd/hk, hk, n_tokens);
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 7a234a6..b382dea 100644
+index 7a234a6..4edb675 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -1238,7 +1238,10 @@ private:
@@ -329,3 +527,15 @@ index 7a234a6..b382dea 100644
  
          if (callback_state) {
              std::vector<std::string> stages = {"text_model"};
+@@ -1527,6 +1530,11 @@ private:
+ 
+         if (ctx_dft) {
+             ctx_dft_seq_rm_type = common_context_can_seq_rm(ctx_dft);
++            if (spec_loop && ctx_dft_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_RS) {
++                // the draft context generates tokens one ubatch at a time, so rolling it back to before
++                // the draft needs a full checkpoint; its per-ubatch RS replay is still used after verify
++                ctx_dft_seq_rm_type = COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
++            }
+         }
+ 
+         if (spec) {
