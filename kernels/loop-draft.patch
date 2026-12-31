@@ -1,0 +1,331 @@
+diff --git a/common/arg.cpp b/common/arg.cpp
+index 7b9db42..537cec7 100644
+--- a/common/arg.cpp
++++ b/common/arg.cpp
+@@ -4236,6 +4236,16 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+             params.speculative.draft.n_min = value;
+         }
+     ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_LOOKUP, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_SPEC_DRAFT_N_MIN"));
++    add_opt(common_arg(
++        {"--spec-draft-loops"}, "N",
++        string_format("number of recurrent loops used by the loop-draft context (default: %u)", params.speculative.draft.draft_loops),
++        [](common_params & params, int value) {
++            if (value <= 0) {
++                throw std::invalid_argument("draft loops must be > 0");
++            }
++            params.speculative.draft.draft_loops = (uint32_t) value;
++        }
++    ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
+     add_opt(common_arg(
+         {"--spec-draft-n-ubatch"}, "N",
+         string_format("physical maximum batch size of the draft context, use a smaller value to spare VRAM (default: %d - same as --n-ubatch)", params.speculative.draft.n_ubatch),
+diff --git a/common/common.cpp b/common/common.cpp
+index b009d46..680b02c 100644
+--- a/common/common.cpp
++++ b/common/common.cpp
+@@ -1247,6 +1247,8 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
+     const bool has_draft = params.speculative.has_dft();
+     const bool spec_mtp  = std::find(params.speculative.types.begin(), params.speculative.types.end(),
+         COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params.speculative.types.end();
++    const bool spec_loop = std::find(params.speculative.types.begin(), params.speculative.types.end(),
++        COMMON_SPECULATIVE_TYPE_LOOP_DRAFT) != params.speculative.types.end();
+ 
+     common_params params_dft = common_base_params_to_speculative(params);
+ 
+@@ -1255,13 +1257,16 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
+     if (spec_mtp) {
+         cparams_dft.ctx_type = LLAMA_CONTEXT_TYPE_MTP;
+     }
++    if (spec_loop) {
++        cparams_dft.n_loops = params.speculative.draft.draft_loops;
++    }
+     cparams_dft.n_rs_seq = 0;
+ 
+     const common_fit_extra_model extra = {
+         /*.paths_model  =*/ params_dft.model.get_paths(),
+         /*.mparams      =*/ &mparams_dft,
+         /*.cparams      =*/ &cparams_dft,
+-        /*.shares_model =*/ !has_draft, // an MTP context runs on the weights of the main model
++        /*.shares_model =*/ !has_draft, // MTP and loop-draft contexts run on the weights of the main model
+     };
+ 
+     common_fit_params(params.model.get_paths(), &mparams, &cparams,
+@@ -1269,7 +1274,7 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
+         params.tensor_buft_overrides.data(),
+         params.fit_params_target.data(),
+         params.fit_params_min_ctx,
+-        has_draft || spec_mtp ? &extra : nullptr,
++        has_draft || spec_mtp || spec_loop ? &extra : nullptr,
+         params.verbosity >= LOG_LEVEL_DEBUG ? GGML_LOG_LEVEL_DEBUG : GGML_LOG_LEVEL_ERROR);
+ }
+ 
+diff --git a/common/common.h b/common/common.h
+index aa45494..c41a9f0 100644
+--- a/common/common.h
++++ b/common/common.h
+@@ -176,6 +176,7 @@ enum common_params_sampling_config : uint64_t {
+ enum common_speculative_type {
+     COMMON_SPECULATIVE_TYPE_NONE,           // no speculative decoding
+     COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE,   // standalone draft model speculative decoding
++    COMMON_SPECULATIVE_TYPE_LOOP_DRAFT,     // Dory2 self-speculative decoding: draft at fewer loops, verify at target loops
+     COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3,   // Eagle3 speculative decoding
+     COMMON_SPECULATIVE_TYPE_DRAFT_MTP,      // Multi-token prediction
+     COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH,   // DFlash speculative decoding
+@@ -345,6 +346,7 @@ struct common_params_model {
+ struct common_params_speculative_draft {
+     int32_t n_max = 3; // maximum number of tokens to draft during speculative decoding
+     int32_t n_min = 0; // minimum number of draft tokens to use for speculative decoding
++    uint32_t draft_loops = 1; // loop count used by the draft context for loop-draft
+ 
+     float p_split = 0.1f; // speculative decoding split probability
+     float p_min   = 0.0f; // minimum speculative decoding probability (greedy)
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+index db54aef..8146956 100644
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -72,6 +72,7 @@ static void spec_retune(
+ const std::map<std::string, common_speculative_type> common_speculative_type_from_name_map = {
+     {"none",           COMMON_SPECULATIVE_TYPE_NONE},
+     {"draft-simple",   COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE},
++    {"loop-draft",     COMMON_SPECULATIVE_TYPE_LOOP_DRAFT},
+     {"draft-eagle3",   COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3},
+     {"draft-mtp",      COMMON_SPECULATIVE_TYPE_DRAFT_MTP},
+     {"draft-dflash",   COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH},
+@@ -230,8 +231,9 @@ struct common_speculative_impl_draft_simple : public common_speculative_impl {
+ 
+     std::vector<common_params_sampling> smpls_cfg;
+ 
+-    common_speculative_impl_draft_simple(const common_params_speculative & params, uint32_t n_seq)
+-        : common_speculative_impl(COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE, n_seq, params.draft.n_max)
++    common_speculative_impl_draft_simple(const common_params_speculative & params, uint32_t n_seq,
++            common_speculative_type type = COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE)
++        : common_speculative_impl(type, n_seq, params.draft.n_max)
+         , params(params.draft)
+     {
+         auto * ctx_dft = this->params.ctx_dft;
+@@ -243,7 +245,7 @@ struct common_speculative_impl_draft_simple : public common_speculative_impl {
+ 
+         zeros.assign(llama_model_n_embd_inp(llama_get_model(ctx_dft)), 0.0f);
+ 
+-        SPC_TRC("%s", "adding speculative implementation 'draft-simple'\n");
++        SPC_TRC("adding speculative implementation '%s'\n", common_speculative_type_to_str(this->type).c_str());
+         SPC_TRC("- n_max=%d, n_min=%d, p_min=%f\n", this->params.n_max, this->params.n_min, this->params.p_min);
+         SPC_TRC("- gpu_layers=%d, cache_k=%s, cache_v=%s, ctx_tgt=%s, ctx_dft=%s, devices=[%s]\n",
+                 this->params.n_gpu_layers,
+@@ -2936,6 +2938,7 @@ std::string common_speculative_type_to_str(common_speculative_type type) {
+     switch (type) {
+         case COMMON_SPECULATIVE_TYPE_NONE:           return "none";
+         case COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE:   return "draft-simple";
++        case COMMON_SPECULATIVE_TYPE_LOOP_DRAFT:     return "loop-draft";
+         case COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3:   return "draft-eagle3";
+         case COMMON_SPECULATIVE_TYPE_DRAFT_MTP:      return "draft-mtp";
+         case COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH:   return "draft-dflash";
+@@ -3027,6 +3030,7 @@ int32_t common_speculative_n_max(const common_params_speculative * spec) {
+     for (const auto type : spec->types) {
+         switch (type) {
+             case COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE:
++            case COMMON_SPECULATIVE_TYPE_LOOP_DRAFT:
+             case COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3:
+             case COMMON_SPECULATIVE_TYPE_DRAFT_MTP:
+             case COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH:
+@@ -3239,6 +3243,9 @@ common_speculative_init_result::common_speculative_init_result(
+     const bool spec_mtp = std::find(params.speculative.types.begin(),
+                                     params.speculative.types.end(),
+                                     COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params.speculative.types.end();
++    const bool spec_loop = std::find(params.speculative.types.begin(),
++                                     params.speculative.types.end(),
++                                     COMMON_SPECULATIVE_TYPE_LOOP_DRAFT) != params.speculative.types.end();
+ 
+     auto mparams = common_model_params_to_llama(params);
+     auto cparams = common_context_params_to_llama(params);
+@@ -3246,6 +3253,43 @@ common_speculative_init_result::common_speculative_init_result(
+     if (spec_mtp) {
+         cparams.ctx_type = LLAMA_CONTEXT_TYPE_MTP;
+     }
++    if (spec_loop) {
++        char arch[64] = {0};
++        llama_model_meta_val_str(model_tgt, "general.architecture", arch, sizeof(arch));
++        if (std::strcmp(arch, "dory2") != 0) {
++            LOG_ERR("%s: loop-draft requires a Dory2 target model (got '%s')\n", __func__, arch);
++            return;
++        }
++        const uint32_t draft_loops = params.speculative.draft.draft_loops;
++        if (draft_loops == 0) {
++            LOG_ERR("%s: loop-draft requires --spec-draft-loops > 0\n", __func__);
++            return;
++        }
++        char buf[32] = {0};
++        int32_t target_loops = 0;
++        if (llama_model_meta_val_str(model_tgt, "dory2.num_loops", buf, sizeof(buf)) > 0) {
++            target_loops = std::atoi(buf);
++        }
++        for (const auto & kv : params.kv_overrides) {
++            if (kv.key[0] == 0) {
++                break;
++            }
++            if (std::strcmp(kv.key, "dory2.num_loops") == 0) {
++                if (kv.tag == LLAMA_KV_OVERRIDE_TYPE_INT) {
++                    target_loops = (int32_t) kv.val_i64;
++                } else if (kv.tag == LLAMA_KV_OVERRIDE_TYPE_STR) {
++                    target_loops = std::atoi(kv.val_str);
++                }
++                break;
++            }
++        }
++        if (target_loops > 0 && draft_loops >= (uint32_t) target_loops) {
++            LOG_ERR("%s: loop-draft requires --spec-draft-loops (%u) < target dory2.num_loops (%d)\n",
++                    __func__, draft_loops, target_loops);
++            return;
++        }
++        cparams.n_loops = draft_loops;
++    }
+ 
+     // the draft context holds as many tokens per sequence as the target context
+     cparams.n_ctx = llama_n_ctx(ctx_tgt);
+@@ -3274,6 +3318,18 @@ common_speculative_init_result::common_speculative_init_result(
+             return;
+         }
+ 
++        pimpl->context.reset(ctx_dft);
++    } else if (spec_loop) {
++        model_path = params.model.path;
++
++        LOG_INF("%s: creating loop-draft context against the target model '%s' (loops=%u)\n", __func__, model_path.c_str(), cparams.n_loops);
++
++        llama_context * ctx_dft = llama_init_from_model(model_tgt, cparams);
++        if (ctx_dft == nullptr) {
++            LOG_ERR("%s: failed to create loop-draft context\n", __func__);
++            return;
++        }
++
+         pimpl->context.reset(ctx_dft);
+     } else if (spec_mtp) {
+         model_path = params.model.path;
+@@ -3338,7 +3394,7 @@ common_speculative * common_speculative_init(common_params_speculative & params,
+         };
+ 
+         // when adding a new type - update here the logic above
+-        static_assert(COMMON_SPECULATIVE_TYPE_COUNT == 13);
++        static_assert(COMMON_SPECULATIVE_TYPE_COUNT == 14);
+ 
+         // this list here defines the priority of the speculators
+         // the one with highest priority are listed first
+@@ -3349,6 +3405,7 @@ common_speculative * common_speculative_init(common_params_speculative & params,
+         add_config_if_enabled(COMMON_SPECULATIVE_TYPE_NGRAM_CACHE);
+ 
+         add_config_if_enabled(COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE);
++        add_config_if_enabled(COMMON_SPECULATIVE_TYPE_LOOP_DRAFT,     params.draft.ctx_dft != nullptr);
+         add_config_if_enabled(COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3,   params.draft.ctx_dft != nullptr);
+         add_config_if_enabled(COMMON_SPECULATIVE_TYPE_DRAFT_MTP,      params.draft.ctx_dft != nullptr);
+         add_config_if_enabled(COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH,   params.draft.ctx_dft != nullptr);
+@@ -3367,6 +3424,10 @@ common_speculative * common_speculative_init(common_params_speculative & params,
+                 impls.push_back(std::make_unique<common_speculative_impl_draft_simple>(config.params, n_seq));
+                 break;
+             }
++            case COMMON_SPECULATIVE_TYPE_LOOP_DRAFT: {
++                impls.push_back(std::make_unique<common_speculative_impl_draft_simple>(config.params, n_seq, COMMON_SPECULATIVE_TYPE_LOOP_DRAFT));
++                break;
++            }
+             case COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3: {
+                 impls.push_back(std::make_unique<common_speculative_impl_draft_eagle3>(config.params, n_seq));
+                 break;
+diff --git a/include/llama.h b/include/llama.h
+index 9cc17a8..2efebf9 100644
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -380,6 +380,7 @@ extern "C" {
+         uint32_t n_ubatch;              // physical maximum batch size
+         uint32_t n_seq_max;             // max number of sequences (i.e. distinct states for recurrent models)
+         uint32_t n_rs_seq;              // number of recurrent-state snapshots per seq for rollback (0 = no rollback) [EXPERIMENTAL]
++        uint32_t n_loops;               // Dory2: number of recurrent loops for this context (0 = model default) [EXPERIMENTAL]
+         uint32_t n_outputs_max;         // max outputs in a ubatch (0 = n_batch)
+         uint32_t n_outputs_max_per_seq; // max outputs per sequence (0 = n_outputs_max)
+         int32_t  n_threads;             // number of threads to use for generation
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 19af2ed..b92bc60 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -184,6 +184,7 @@ llama_context::llama_context(
+     }
+ 
+     cparams.n_rs_seq = params.n_rs_seq;
++    cparams.n_loops  = params.n_loops;
+     if (cparams.n_rs_seq > 0 && (!llm_arch_supports_rs_rollback(model.arch) || !hparams.causal_attn)) {
+         LLAMA_LOG_DEBUG("%s: n_rs_seq=%u requested but model does not support recurrent partial rollback; clamping to 0\n",
+                         __func__, cparams.n_rs_seq);
+@@ -4383,6 +4384,7 @@ llama_context_params llama_context_default_params() {
+         /*.n_ubatch                    =*/ 512,
+         /*.n_seq_max                   =*/ 1,
+         /*.n_rs_seq                    =*/ 0,
++        /*.n_loops                     =*/ 0,
+         /*.n_outputs_max               =*/ 0,
+         /*.n_outputs_max_per_seq       =*/ 1,
+         /*.n_threads                   =*/ GGML_DEFAULT_N_THREADS, // TODO: better default
+diff --git a/src/llama-cparams.h b/src/llama-cparams.h
+index c71582a..07d47f6 100644
+--- a/src/llama-cparams.h
++++ b/src/llama-cparams.h
+@@ -14,6 +14,7 @@ struct llama_cparams {
+     uint32_t n_ubatch;
+     uint32_t n_seq_max;
+     uint32_t n_rs_seq;        // number of recurrent-state snapshots per seq for rollback
++    uint32_t n_loops;         // Dory2: recurrent loops for this context (0 = model default)
+     bool     rs_replay;       // roll back by replaying kept tokens instead of keeping n_rs_seq snapshots
+     uint32_t n_outputs_max;   // max outputs supported by the context
+     uint32_t n_outputs_max_per_seq;
+diff --git a/src/models/dory2.cpp b/src/models/dory2.cpp
+index 5c2dac5..a77f4e3 100644
+--- a/src/models/dory2.cpp
++++ b/src/models/dory2.cpp
+@@ -181,10 +181,14 @@ llama_model_dory2::graph::graph(const llama_model_dory2 & model, const llm_graph
+     auto * cur = build_inp_embd(model.tok_embd);
+     auto * out_ids = build_inp_out_ids();
+     auto * inp = build_inp_mem_hybrid();
+-    const float budget = float(std::min(model.n_loops, model.max_loops))/model.max_loops;
++    const uint32_t n_loops = cparams.n_loops ? cparams.n_loops : model.n_loops;
++    if (n_loops == 0 || n_loops > model.n_loops) {
++        throw std::runtime_error("invalid Dory 2.0 loop count for context");
++    }
++    const float budget = float(std::min(n_loops, model.max_loops))/model.max_loops;
+     std::vector<ggml_tensor *> conditions;
+-    for (uint32_t k = 0; k < model.n_loops; ++k) {
+-        conditions.push_back(build_condition(float(k + 1)/model.n_loops, budget));
++    for (uint32_t k = 0; k < n_loops; ++k) {
++        conditions.push_back(build_condition(float(k + 1)/n_loops, budget));
+     }
+     auto * alpha = ggml_softplus(ctx0, model.state_alpha);
+     int il = 0;
+@@ -193,7 +197,7 @@ llama_model_dory2::graph::graph(const llama_model_dory2 & model, const llm_graph
+     }
+     auto * input_h = cur;
+     auto * state = cur;
+-    for (uint32_t k = 0; k < model.n_loops; ++k) {
++    for (uint32_t k = 0; k < n_loops; ++k) {
+         auto * c = conditions[k];
+         auto * loop_input = ggml_add(ctx0, state, input_h);
+         cur = loop_input;
+@@ -214,6 +218,8 @@ llama_model_dory2::graph::graph(const llama_model_dory2 & model, const llm_graph
+         state = ggml_add(ctx0, state, ggml_mul(ctx0, ggml_sub(ctx0, new_state, state), gate));
+     }
+     cur = state;
++    // output block always lives at the end of the model's virtual layer table
++    il = model.n_input + model.n_recurrent * model.n_loops;
+     for (uint32_t i = 0; i < model.n_output; ++i) {
+         cur = build_layer(inp, cur, conditions.back(), il++);
+     }
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 7a234a6..b382dea 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -1238,7 +1238,10 @@ private:
+         const bool spec_mtp = std::find(params_base.speculative.types.begin(),
+                                         params_base.speculative.types.end(),
+                                         COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params_base.speculative.types.end();
+-        const bool has_spec = has_draft || spec_mtp;
++        const bool spec_loop = std::find(params_base.speculative.types.begin(),
++                                         params_base.speculative.types.end(),
++                                         COMMON_SPECULATIVE_TYPE_LOOP_DRAFT) != params_base.speculative.types.end();
++        const bool has_spec = has_draft || spec_mtp || spec_loop;
+ 
+         if (callback_state) {
+             std::vector<std::string> stages = {"text_model"};

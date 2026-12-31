@@ -19,13 +19,14 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Fetch shan18 llama.cpp c7a2009 and apply rectangular GDN patch
+      - name: Fetch shan18 llama.cpp c7a2009 and apply rectangular GDN + loop-draft patches
         run: |
           set -euxo pipefail
           git init src
           git -C src fetch --depth=1 https://github.com/shan18/llama.cpp.git c7a2009584dce855eb7dece379010e89f1ceb521
           git -C src checkout --detach FETCH_HEAD
           git -C src apply "$GITHUB_WORKSPACE/kernels/hexagon-64x32.patch"
+          git -C src apply "$GITHUB_WORKSPACE/kernels/loop-draft.patch"
           git -C src diff --stat
 
       - name: Configure
