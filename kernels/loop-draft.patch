@@ -20,7 +20,7 @@ index 7b9db42..537cec7 100644
          {"--spec-draft-n-ubatch"}, "N",
          string_format("physical maximum batch size of the draft context, use a smaller value to spare VRAM (default: %d - same as --n-ubatch)", params.speculative.draft.n_ubatch),
 diff --git a/common/common.cpp b/common/common.cpp
-index b009d46..6bac982 100644
+index b009d46..3d4cde4 100644
 --- a/common/common.cpp
 +++ b/common/common.cpp
 @@ -1247,6 +1247,8 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
@@ -32,7 +32,7 @@ index b009d46..6bac982 100644
  
      common_params params_dft = common_base_params_to_speculative(params);
  
-@@ -1255,13 +1257,16 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
+@@ -1255,13 +1257,18 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
      if (spec_mtp) {
          cparams_dft.ctx_type = LLAMA_CONTEXT_TYPE_MTP;
      }
@@ -40,6 +40,8 @@ index b009d46..6bac982 100644
 +    if (spec_loop) {
 +        cparams_dft.n_loops = params.speculative.draft.draft_loops;
 +    }
++    // the draft context uses replay rollback for trimming a verified batch,
++    // so its rollback depth matches the target
 +    cparams_dft.n_rs_seq = spec_loop ? params.speculative.need_n_rs_seq() : 0;
  
      const common_fit_extra_model extra = {
@@ -51,7 +53,7 @@ index b009d46..6bac982 100644
      };
  
      common_fit_params(params.model.get_paths(), &mparams, &cparams,
-@@ -1269,7 +1274,7 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
+@@ -1269,7 +1276,7 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
          params.tensor_buft_overrides.data(),
          params.fit_params_target.data(),
          params.fit_params_min_ctx,
@@ -60,7 +62,7 @@ index b009d46..6bac982 100644
          params.verbosity >= LOG_LEVEL_DEBUG ? GGML_LOG_LEVEL_DEBUG : GGML_LOG_LEVEL_ERROR);
  }
  
-@@ -1636,7 +1641,7 @@ done:
+@@ -1636,7 +1643,7 @@ done:
  static void common_context_seq_rm(llama_context * ctx, llama_seq_id seq_id, llama_pos p0, llama_pos p1) {
      auto * mem = llama_get_memory(ctx);
      if (!llama_memory_seq_rm(mem, seq_id, p0, p1)) {
@@ -115,7 +117,7 @@ index aa45494..bff979a 100644
  };
  
 diff --git a/common/speculative.cpp b/common/speculative.cpp
-index db54aef..d8dceb5 100644
+index db54aef..f14bb15 100644
 --- a/common/speculative.cpp
 +++ b/common/speculative.cpp
 @@ -72,6 +72,7 @@ static void spec_retune(
@@ -190,7 +192,7 @@ index db54aef..d8dceb5 100644
  
      auto mparams = common_model_params_to_llama(params);
      auto cparams = common_context_params_to_llama(params);
-@@ -3246,12 +3263,52 @@ common_speculative_init_result::common_speculative_init_result(
+@@ -3246,13 +3263,53 @@ common_speculative_init_result::common_speculative_init_result(
      if (spec_mtp) {
          cparams.ctx_type = LLAMA_CONTEXT_TYPE_MTP;
      }
@@ -237,12 +239,14 @@ index db54aef..d8dceb5 100644
  
      // note: for small models maybe we can set this to the maximum possible draft from all speculative types
      //       the extra memory for small models is likely negligible?
-+    // The draft context uses the regular (non-replay) graph; only the target
-+    // needs Dory2 rollback checkpoints. The draft state is restored via a
-+    // recurrent-only snapshot + attention KV trimming.
-     cparams.n_rs_seq  = 0;
+-    cparams.n_rs_seq  = 0;
++    // The draft context needs bounded replay rollback as well: after a verify batch
++    // it trims the draft state to the accepted tokens. Rolling the draft back to
++    // before drafting uses the recurrent-only checkpoint instead.
++    cparams.n_rs_seq  = spec_loop ? llama_n_rs_seq(ctx_tgt) : 0;
      cparams.ctx_other = ctx_tgt;
  
+     std::string model_path;
 @@ -3274,6 +3331,18 @@ common_speculative_init_result::common_speculative_init_result(
              return;
          }
@@ -610,7 +614,7 @@ index 5c2dac5..e5e0cbe 100644
      out = ggml_mul(ctx0, out, ggml_silu(ctx0, z));
      out = ggml_reshape_3d(ctx0, out, vd/hk, hk, n_tokens);
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 7a234a6..3a106e5 100644
+index 7a234a6..02f9722 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -1238,7 +1238,10 @@ private:
@@ -625,19 +629,20 @@ index 7a234a6..3a106e5 100644
  
          if (callback_state) {
              std::vector<std::string> stages = {"text_model"};
-@@ -1527,6 +1530,11 @@ private:
+@@ -1527,6 +1530,12 @@ private:
  
          if (ctx_dft) {
              ctx_dft_seq_rm_type = common_context_can_seq_rm(ctx_dft);
 +            if (spec_loop && ctx_dft_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_RS) {
-+                // the draft context generates tokens one ubatch at a time, so rolling it back to before
-+                // the draft needs a full checkpoint; its per-ubatch RS replay is still used after verify
++                // drafting advances the draft state one token at a time, so rolling it back
++                // to before the draft needs a full checkpoint. RS replay is still used for
++                // trimming a verified batch in post_decode.
 +                ctx_dft_seq_rm_type = COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
 +            }
          }
  
          if (spec) {
-@@ -3865,7 +3873,7 @@ private:
+@@ -3865,7 +3874,7 @@ private:
                                  llama_memory_seq_pos_max(llama_get_memory(ctx_tgt), slot.id));
  
                          if (use_ckpt_dft) {
@@ -646,7 +651,7 @@ index 7a234a6..3a106e5 100644
                          }
  
                          slot.spec_prompt = slot.prompt.tokens.get_text_tokens();
-@@ -3909,7 +3917,7 @@ private:
+@@ -3909,7 +3918,7 @@ private:
  
              if (ctx_dft) {
                  if (use_ckpt_dft) {
@@ -655,7 +660,7 @@ index 7a234a6..3a106e5 100644
                  }
  
                  if (!llama_memory_seq_rm(llama_get_memory(ctx_dft), slot.id, ckpt.pos_max + 1, -1)) {
-@@ -3928,7 +3936,7 @@ private:
+@@ -3928,7 +3937,7 @@ private:
                  if (use_ckpt_tgt) {
                      //const int64_t t_start = ggml_time_us();
  
@@ -664,7 +669,7 @@ index 7a234a6..3a106e5 100644
  
                      //const int64_t t_total = ggml_time_us() - t_start;
                      //printf("checkpoint total: %f ms\n", t_total / 1000.0);
-@@ -3940,7 +3948,7 @@ private:
+@@ -3940,7 +3949,7 @@ private:
                  }
  
                  if (use_ckpt_dft) {
@@ -673,7 +678,7 @@ index 7a234a6..3a106e5 100644
                  }
              }
          });
-@@ -4949,10 +4957,10 @@ private:
+@@ -4949,10 +4958,10 @@ private:
  
                          SLT_DBG(slot, "restoring speculative checkpoint (pos_min = %d, pos_max = %d, size = %zu)\n", ckpt.pos_min, ckpt.pos_max, ckpt.size());
  

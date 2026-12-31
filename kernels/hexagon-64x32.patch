@@ -15,19 +15,6 @@ index f60010e..8c578a0 100644
              return false;
          }
      }
-diff --git a/ggml/src/ggml-hexagon/ggml-hexagon.cpp b/ggml/src/ggml-hexagon/ggml-hexagon.cpp
-index ddbd35a..46f2b20 100644
---- a/ggml/src/ggml-hexagon/ggml-hexagon.cpp
-+++ b/ggml/src/ggml-hexagon/ggml-hexagon.cpp
-@@ -2299,7 +2299,7 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
-     }
- 
-     auto open_session = [&](const std::string & prefix, std::string & uri_out) -> int {
--        const std::string htp_uri = prefix + "libggml-htp-v" + std::to_string(opt_arch) +
-+        const std::string htp_uri = prefix + "libggml-htp-rect-v" + std::to_string(opt_arch) +
-                                     ".so?htp_iface_skel_handle_invoke&_modver=1.0";
- 
-         std::vector<char> session_uri(htp_uri.size() + 256);
 diff --git a/ggml/src/ggml-hexagon/htp-fusion.cpp b/ggml/src/ggml-hexagon/htp-fusion.cpp
 index 3ec84ac..7f57381 100644
 --- a/ggml/src/ggml-hexagon/htp-fusion.cpp
