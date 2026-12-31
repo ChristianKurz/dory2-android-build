@@ -447,7 +447,7 @@ index 61b484d..b1daa85 100644
                              return hparams.is_recr(il) && hparams.n_ff(il) == 0;
                          };
 diff --git a/src/models/dory2.cpp b/src/models/dory2.cpp
-index 5c2dac5..1c25362 100644
+index 5c2dac5..e5e0cbe 100644
 --- a/src/models/dory2.cpp
 +++ b/src/models/dory2.cpp
 @@ -181,10 +181,17 @@ llama_model_dory2::graph::graph(const llama_model_dory2 & model, const llm_graph
@@ -500,7 +500,7 @@ index 5c2dac5..1c25362 100644
      conv = ggml_silu(ctx0, ggml_ssm_conv(ctx0, conv, l.ssm_conv1d));
  
      const auto section = [&](int64_t dim, int64_t count, int64_t offset) {
-@@ -312,13 +323,58 @@ ggml_tensor * llama_model_dory2::graph::build_gdp(llm_graph_input_rs * inp, ggml
+@@ -312,13 +323,60 @@ ggml_tensor * llama_model_dory2::graph::build_gdp(llm_graph_input_rs * inp, ggml
      g = ggml_reshape_4d(ctx0, ggml_pad(ctx0, g, 0, m - 1, 0, 0), 1, hv, m*nt, ns);
      auto * b = ggml_reshape_4d(ctx0, ggml_sigmoid(ctx0, build_lora_mm(l.ssm_beta, cur)), 1, hv, m*nt, ns);
      auto * state = ggml_reshape_4d(ctx0, build_rs(inp, state_all, hparams.n_embd_s(), ns), sk, sv, hv, ns);
@@ -541,19 +541,21 @@ index 5c2dac5..1c25362 100644
 +                ggml_row_size(result->type, sk*sv),
 +                ggml_row_size(result->type, sk*sv*hv),
 +                ggml_row_size(result->type, sv*hv*m*nt*ns));
-+        const int64_t kv_head = inp->mctx->get_head();
-+        const auto store = [&](ggml_tensor * x, ggml_tensor * c, int64_t t0) {
-+            const int64_t n_st = std::min<int64_t>(x->ne[2], c->ne[2] - t0);
-+            ggml_tensor * x_st = ggml_view_4d(ctx0, x, x->ne[0], x->ne[1], n_st, ns,
-+                    x->nb[1], x->nb[2], x->nb[3], 0);
-+            ggml_tensor * dstp = ggml_view_4d(ctx0, c, x->ne[0], x->ne[1], n_st, ns,
-+                    c->nb[1], c->nb[2], c->nb[3], kv_head*c->nb[3] + t0*c->nb[2]);
-+            ggml_build_forward_expand(gf, ggml_cpy(ctx0, x_st, dstp));
-+        };
-+        store(k, ck, 0);
-+        store(v, cv, 0);
-+        store(g, cgb, 0);
-+        store(b, cgb, n_pend_steps);
++        if (keep) {
++            const int64_t kv_head = inp->mctx->get_head();
++            const auto store = [&](ggml_tensor * x, ggml_tensor * c, int64_t t0) {
++                const int64_t n_st = std::min<int64_t>(x->ne[2], c->ne[2] - t0);
++                ggml_tensor * x_st = ggml_view_4d(ctx0, x, x->ne[0], x->ne[1], n_st, ns,
++                        x->nb[1], x->nb[2], x->nb[3], 0);
++                ggml_tensor * dstp = ggml_view_4d(ctx0, c, x->ne[0], x->ne[1], n_st, ns,
++                        c->nb[1], c->nb[2], c->nb[3], kv_head*c->nb[3] + t0*c->nb[2]);
++                ggml_build_forward_expand(gf, ggml_cpy(ctx0, x_st, dstp));
++            };
++            store(k, ck, 0);
++            store(v, cv, 0);
++            store(g, cgb, 0);
++            store(b, cgb, n_pend_steps);
++        }
 +    }
      out = ggml_view_4d(ctx0, out, sv, hv, nt, ns, out->nb[1], m*out->nb[2], out->nb[3], (m - 1)*out->nb[2]);
      const size_t offset = inp->mctx->get_head()*hparams.n_embd_s()*ggml_element_size(state_all);
