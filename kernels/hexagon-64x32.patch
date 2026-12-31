@@ -118,7 +118,7 @@ index 7ef3830..8359e00 100644
                   (unsigned int) kparams->n_hvx, (unsigned int) kparams->vtcm_size);
      } else if (node.opcode == HTP_OP_DSV4_HC_PRE) {
 diff --git a/ggml/src/ggml-hexagon/htp/gated-delta-net-ops.c b/ggml/src/ggml-hexagon/htp/gated-delta-net-ops.c
-index 159a12a..3474134 100644
+index 159a12a..9bd1b51 100644
 --- a/ggml/src/ggml-hexagon/htp/gated-delta-net-ops.c
 +++ b/ggml/src/ggml-hexagon/htp/gated-delta-net-ops.c
 @@ -1476,6 +1476,45 @@ static __attribute__((noinline)) void gdn_replay_step_f32(
@@ -343,6 +343,15 @@ index 159a12a..3474134 100644
              dma_queue_pop(dma_q);
          }
      }
+@@ -2556,7 +2643,7 @@ static void gdn_hvx_prologue_worker(const htp_thread_t * th, unsigned int n, uns
+                            head->k_f32[0], head->v_f32[0], head->g_f32[0], head->b_f32[0],
+                            head->vtcm_m, chunk_size,
+                            head->ik1, head->iv1, head->iv3, n_steps, bctx->n_pend,
+-                           kparams->kda != 0, S_v);
++                           kparams->kda != 0, S_v, S_v);
+             htp_trace_event_stop(tr, HTP_TRACE_EVT_HVX_COMP, 0);
+         }
+         if (bctx->keep) {
 @@ -3458,7 +3545,16 @@ int op_gated_delta_net(struct htp_ops_context * octx) {
      gctx.store_out = (dst->type == HTP_TYPE_F16) ? gdn_store_vec_f16 : gdn_store_vec_f32;
      gctx.step_fn   = kparams->kda ? gdn_step_kda_f32 : gdn_step_scalar_f32;
