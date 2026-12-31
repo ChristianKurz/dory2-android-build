@@ -265,7 +265,7 @@ index db54aef..68c928f 100644
                  impls.push_back(std::make_unique<common_speculative_impl_draft_eagle3>(config.params, n_seq));
                  break;
 diff --git a/include/llama.h b/include/llama.h
-index 9cc17a8..2efebf9 100644
+index 9cc17a8..03bffeb 100644
 --- a/include/llama.h
 +++ b/include/llama.h
 @@ -380,6 +380,7 @@ extern "C" {
@@ -276,6 +276,16 @@ index 9cc17a8..2efebf9 100644
          uint32_t n_outputs_max;         // max outputs in a ubatch (0 = n_batch)
          uint32_t n_outputs_max_per_seq; // max outputs per sequence (0 = n_outputs_max)
          int32_t  n_threads;             // number of threads to use for generation
+@@ -931,6 +932,9 @@ extern "C" {
+ // work only with partial states, such as SWA KV cache or recurrent cache (e.g. Mamba)
+ #define LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY 1
+ 
++// Saves/restores only the recurrent part of a hybrid memory (attention KV is left to seq_rm).
++#define LLAMA_STATE_SEQ_FLAGS_RECURRENT_ONLY 4
++
+ // Keeps the tensor data on device buffers (i.e. not accessible in host memory, but faster save/load).
+ // Getting the state for a seq_id with this flag invalidates all prior states gotten for that seq_id with this flag.
+ #define LLAMA_STATE_SEQ_FLAGS_ON_DEVICE 2
 diff --git a/src/llama-arch.cpp b/src/llama-arch.cpp
 index a4fbd65..3d9fea0 100644
 --- a/src/llama-arch.cpp
@@ -354,6 +364,39 @@ index a9e1550..36b44a2 100644
      int64_t       n_conv   = 0;       // conv window columns, the widest conv of the model
      int64_t       n_pend   = 0;       // pending slots per seq
      ggml_tensor * rep_n    = nullptr; // I32 [n_seqs], kept pending tokens
+diff --git a/src/llama-memory-hybrid.cpp b/src/llama-memory-hybrid.cpp
+index a93e256..fc4356d 100644
+--- a/src/llama-memory-hybrid.cpp
++++ b/src/llama-memory-hybrid.cpp
+@@ -191,18 +191,25 @@ std::map<ggml_backend_buffer_type_t, size_t> llama_memory_hybrid::memory_breakdo
+ }
+ 
+ void llama_memory_hybrid::state_write(llama_io_write_i & io, llama_seq_id seq_id, llama_state_seq_flags flags) const {
+-    mem_attn->state_write(io, seq_id, flags);
++    if (!(flags & LLAMA_STATE_SEQ_FLAGS_RECURRENT_ONLY)) {
++        mem_attn->state_write(io, seq_id, flags);
++    }
+     mem_recr->state_write(io, seq_id, flags);
+ }
+ 
+ void llama_memory_hybrid::state_read(llama_io_read_i & io, llama_seq_id seq_id, llama_state_seq_flags flags) {
+-    mem_attn->state_read(io, seq_id, flags);
++    const bool recurrent_only = (flags & LLAMA_STATE_SEQ_FLAGS_RECURRENT_ONLY) != 0;
++    if (!recurrent_only) {
++        mem_attn->state_read(io, seq_id, flags);
++    }
+ 
+     try {
+         mem_recr->state_read(io, seq_id, flags);
+     } catch (...) {
+         // a failed restore leaves the sequence empty in both caches
+-        mem_attn->state_clear(seq_id);
++        if (!recurrent_only) {
++            mem_attn->state_clear(seq_id);
++        }
+ 
+         throw;
+     }
 diff --git a/src/llama-memory-recurrent.cpp b/src/llama-memory-recurrent.cpp
 index 0af0557..b420f47 100644
 --- a/src/llama-memory-recurrent.cpp
@@ -541,7 +584,7 @@ index 5c2dac5..e5e0cbe 100644
      out = ggml_mul(ctx0, out, ggml_silu(ctx0, z));
      out = ggml_reshape_3d(ctx0, out, vd/hk, hk, n_tokens);
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 7a234a6..4edb675 100644
+index 7a234a6..3a106e5 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -1238,7 +1238,10 @@ private:
@@ -568,3 +611,52 @@ index 7a234a6..4edb675 100644
          }
  
          if (spec) {
+@@ -3865,7 +3873,7 @@ private:
+                                 llama_memory_seq_pos_max(llama_get_memory(ctx_tgt), slot.id));
+ 
+                         if (use_ckpt_dft) {
+-                            slot.spec_ckpt.update_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
++                            slot.spec_ckpt.update_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY | LLAMA_STATE_SEQ_FLAGS_RECURRENT_ONLY);
+                         }
+ 
+                         slot.spec_prompt = slot.prompt.tokens.get_text_tokens();
+@@ -3909,7 +3917,7 @@ private:
+ 
+             if (ctx_dft) {
+                 if (use_ckpt_dft) {
+-                    GGML_ASSERT(ckpt.load_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY));
++                    GGML_ASSERT(ckpt.load_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY | LLAMA_STATE_SEQ_FLAGS_RECURRENT_ONLY));
+                 }
+ 
+                 if (!llama_memory_seq_rm(llama_get_memory(ctx_dft), slot.id, ckpt.pos_max + 1, -1)) {
+@@ -3928,7 +3936,7 @@ private:
+                 if (use_ckpt_tgt) {
+                     //const int64_t t_start = ggml_time_us();
+ 
+-                    ckpt.update_tgt(ctx_tgt, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
++                    ckpt.update_tgt(ctx_tgt, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY | LLAMA_STATE_SEQ_FLAGS_RECURRENT_ONLY);
+ 
+                     //const int64_t t_total = ggml_time_us() - t_start;
+                     //printf("checkpoint total: %f ms\n", t_total / 1000.0);
+@@ -3940,7 +3948,7 @@ private:
+                 }
+ 
+                 if (use_ckpt_dft) {
+-                    ckpt.update_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
++                    ckpt.update_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY | LLAMA_STATE_SEQ_FLAGS_RECURRENT_ONLY);
+                 }
+             }
+         });
+@@ -4949,10 +4957,10 @@ private:
+ 
+                         SLT_DBG(slot, "restoring speculative checkpoint (pos_min = %d, pos_max = %d, size = %zu)\n", ckpt.pos_min, ckpt.pos_max, ckpt.size());
+ 
+-                        GGML_ASSERT(ckpt.load_tgt(slot.ctx_tgt, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY));
++                        GGML_ASSERT(ckpt.load_tgt(slot.ctx_tgt, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY | LLAMA_STATE_SEQ_FLAGS_RECURRENT_ONLY));
+ 
+                         if (slot.ctx_dft) {
+-                            GGML_ASSERT(ckpt.load_dft(slot.ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY));
++                            GGML_ASSERT(ckpt.load_dft(slot.ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY | LLAMA_STATE_SEQ_FLAGS_RECURRENT_ONLY));
+                         }
+ 
+                         slot.mem.seq_rm(slot.id, ckpt.pos_max + 1, -1);
